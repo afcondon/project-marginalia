@@ -30,10 +30,12 @@ import Data.Tuple (Tuple(..))
 import Database.DuckDB (Database, Rows, queryAllParams, run, firstRow)
 import Effect (Effect)
 import Effect.Aff (Aff)
+import Control.Promise (Promise, toAffE)
+import Effect.Aff (attempt, message)
 import Effect.Class (liftEffect)
 import Foreign (Foreign, unsafeToForeign)
 import Foreign.Object as FO
-import HTTPurple (Response, ok', badRequest', notFound)
+import HTTPurple (Response, ok', badRequest', notFound, internalServerError)
 import HTTPurple.Headers (ResponseHeaders, headers)
 import Node.Buffer (Buffer)
 
@@ -58,7 +60,7 @@ foreign import buildAgentNoteJson :: Foreign -> String
 foreign import buildAgentAttachmentJson :: Foreign -> String
 foreign import buildAgentSearchJson :: String -> Rows -> Rows -> String
 foreign import extractRowStatus :: Foreign -> String
-foreign import saveUploadedFileImpl :: Buffer -> String -> Effect { filename :: String, filePath :: String, mimeType :: String }
+foreign import saveUploadedFileImpl :: Buffer -> String -> Effect (Promise { filename :: String, filePath :: String, mimeType :: String })
 
 -- =============================================================================
 -- Status lifecycle graph
@@ -445,8 +447,11 @@ agentAddAttachment db projectId bodyStr = case parseBody bodyStr of
 -- |
 -- | The request body is the raw file bytes, Content-Type header determines
 -- | the MIME type, and an optional ?description= query param adds a caption.
--- | The file is written to $MARGINALIA_ATTACHMENT_STORE with a generated
--- | timestamp-based filename.
+-- | The file gets a generated timestamp-based filename in
+-- | $MARGINALIA_ATTACHMENT_STORE. When $MARGINALIA_ATTACHMENTS_PROXY is set
+-- | (the Mini), the bytes are PUT to infovore-files, which holds the one grant
+-- | for /Volumes; this process never writes there itself. A refused write is a
+-- | 500 naming why, and no attachment row is made.
 agentUploadAttachment :: Database -> Int -> Buffer -> String -> String -> Aff Response
 agentUploadAttachment db projectId buf contentType description = do
   -- Verify project exists
@@ -457,26 +462,26 @@ agentUploadAttachment db projectId buf contentType description = do
   case firstRow projectRows of
     Nothing -> notFound
     Just _  -> do
-      -- Write file to disk
-      result <- liftEffect $ saveUploadedFileImpl buf contentType
+      saved <- attempt $ toAffE $ saveUploadedFileImpl buf contentType
+      case saved of
+        Left err -> internalServerError ("upload not stored: " <> message err)
+        Right result -> do
+          run db
+            "INSERT INTO attachments (project_id, filename, mime_type, file_path, description) VALUES (?, ?, ?, ?, ?)"
+            [ unsafeToForeign projectId
+            , unsafeToForeign result.filename
+            , unsafeToForeign result.mimeType
+            , unsafeToForeign result.filePath
+            , unsafeToForeign description
+            ]
 
-      -- Insert attachment row
-      run db
-        "INSERT INTO attachments (project_id, filename, mime_type, file_path, description) VALUES (?, ?, ?, ?, ?)"
-        [ unsafeToForeign projectId
-        , unsafeToForeign result.filename
-        , unsafeToForeign result.mimeType
-        , unsafeToForeign result.filePath
-        , unsafeToForeign description
-        ]
-
-      -- Return the inserted row
-      attRows <- queryAllParams db
-        "SELECT * FROM attachments WHERE project_id = ? ORDER BY created_at DESC, id DESC LIMIT 1"
-        idParam
-      case firstRow attRows of
-        Nothing  -> ok' jsonHeaders "{}"
-        Just att -> ok' jsonHeaders (buildAgentAttachmentJson att)
+          -- Return the inserted row
+          attRows <- queryAllParams db
+            "SELECT * FROM attachments WHERE project_id = ? ORDER BY created_at DESC, id DESC LIMIT 1"
+            idParam
+          case firstRow attRows of
+            Nothing  -> ok' jsonHeaders "{}"
+            Just att -> ok' jsonHeaders (buildAgentAttachmentJson att)
 
 -- =============================================================================
 -- GET /api/agent/search

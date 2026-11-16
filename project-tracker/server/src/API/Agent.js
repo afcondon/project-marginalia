@@ -158,10 +158,21 @@ export const buildAgentSearchJson = (query) => (nameRows) => (descRows) => {
 // Extract status string from a project row (used by PureScript via FFI).
 export const extractRowStatus = (row) => row.status || "";
 
-// Write an uploaded file buffer to the attachment store.
-// Returns { filename, filePath, mimeType } or throws on failure.
+// Store an uploaded file buffer in the attachment store.
+// Resolves to { filename, filePath, mimeType }; rejects, naming why, if the
+// store refuses.
+//
+// With MARGINALIA_ATTACHMENTS_PROXY set (the Mini), the bytes are PUT to
+// infovore-files, which creates the file (never replacing one) on the volume.
+// This process must not write under /Volumes itself: it runs under Bosun with
+// no grant, and macOS answers such a write with an unreadable privacy prompt
+// (docs worklog 2026-11-16). Without the proxy (a dev machine with a local
+// store) it writes directly, as before.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+
+const ATTACHMENTS_PROXY =
+  (process.env.MARGINALIA_ATTACHMENTS_PROXY || '').replace(/\/+$/, '');
 
 const mimeToExt = {
   'image/jpeg': '.jpg',
@@ -179,10 +190,27 @@ export const saveUploadedFileImpl = (buffer) => (mimeType) => () => {
   const ext = mimeToExt[mimeType] || '.bin';
   const filename = `capture-${Date.now()}${ext}`;
   const filePath = path.join(ATTACHMENT_STORE, filename);
+  const saved = { filename, filePath, mimeType };
 
-  // Ensure the attachment store directory exists
-  fs.mkdirSync(ATTACHMENT_STORE, { recursive: true });
-  fs.writeFileSync(filePath, buffer);
+  if (ATTACHMENTS_PROXY) {
+    return fetch(`${ATTACHMENTS_PROXY}/${encodeURIComponent(filename)}`, {
+      method: 'PUT',
+      body: buffer,
+      headers: { 'content-type': mimeType },
+    }).then(async (res) => {
+      if (res.status !== 201) {
+        const why = (await res.text()).trim();
+        throw new Error(`attachment store answered ${res.status}: ${why}`);
+      }
+      return saved;
+    });
+  }
 
-  return { filename, filePath, mimeType };
+  try {
+    fs.mkdirSync(ATTACHMENT_STORE, { recursive: true });
+    fs.writeFileSync(filePath, buffer);
+    return Promise.resolve(saved);
+  } catch (e) {
+    return Promise.reject(e);
+  }
 };
