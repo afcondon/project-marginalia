@@ -4,7 +4,7 @@
 # Reconciles the checkout to origin/<branch>, rebuilds the host-local build
 # artifacts (node_modules incl. duckdb native binding, server output/, frontend
 # bundle.js and the capture PWA bundle), restarts the api + frontend
-# LaunchAgents, and health-checks.
+# through Bosun's /control on :3990, and health-checks.
 # Idempotent. Untracked host files (.env, output.bak*, etc.) are never touched.
 #
 # Invoked by tools/deploy/deploy.sh from the MBP, which scp's the latest copy
@@ -31,9 +31,15 @@ ok()   { printf '%s[deploy]%s %s\n' "$c_ok"   "$c_off" "$*"; }
 warn() { printf '%s[deploy]%s %s\n' "$c_warn" "$c_off" "$*"; }
 die()  { printf '%s[deploy] ERROR:%s %s\n' "$c_err" "$c_off" "$*" >&2; exit 1; }
 
-# Resolve node/npm/spago via nvm (login-shell PATH isn't present over ssh).
-export NVM_DIR="$HOME/.nvm"; [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
-command -v node >/dev/null || die "node not on PATH (nvm load failed)"
+# Resolve node/npm/spago from the Nix profile, the same node the services run
+# under (Bosun's start-router.sh puts it first), so the duckdb native binding
+# is built for the runtime that loads it. nvm only as a fallback.
+if [ -x "$HOME/.nix-profile/bin/node" ]; then
+  export PATH="$HOME/.nix-profile/bin:$PATH"
+else
+  export NVM_DIR="$HOME/.nvm"; [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
+fi
+command -v node >/dev/null || die "node not on PATH (no Nix profile node, nvm load failed)"
 
 [ -d "$MARGINALIA_DIR" ] || die "no directory at $MARGINALIA_DIR"
 GIT_ROOT="$(git -C "$MARGINALIA_DIR" rev-parse --show-toplevel)" || die "not a git repo: $MARGINALIA_DIR"
@@ -92,16 +98,24 @@ npm run bundle:capture || die "capture bundle failed -- services left running on
 # Static files (bundle.js, styles.css) are served from disk live, so the
 # frontend would pick them up without a restart; we restart anyway to also
 # cover frontend-server.mjs changes. The api MUST restart to load new output/.
-UID_NUM="$(id -u)"
-restart_agent() {
-  local label="$1"
-  if launchctl kickstart -k "gui/$UID_NUM/$label" 2>/dev/null; then
-    log "  kickstarted $label"
-  else
-    warn "  kickstart returned nonzero for $label -- verifying via health check"
-  fi
+#
+# The services are Bosun's, not launchd's: since 2026-09-26 the Mini's root
+# group (`bosun supervise` on :3990) runs them, and the old LaunchAgents
+# (net.hylograph.marginalia.*) are disabled. Kickstarting those labels did
+# nothing, and the health check then passed against the OLD process, so a
+# deploy built new code without running it. Restart through the group's
+# /control (local only), and fail if it does not answer ok.
+SUPERVISOR="${MARGINALIA_SUPERVISOR:-http://127.0.0.1:3990}"
+restart_service() {
+  local id="$1" reply
+  reply="$(curl -sS --max-time 60 -X POST "$SUPERVISOR/control/restart?service=$id")" \
+    || die "Bosun at $SUPERVISOR did not answer the restart of $id"
+  case "$reply" in
+    *'"ok":true'*) log "  restarted $id through Bosun" ;;
+    *) die "Bosun refused the restart of $id: $reply" ;;
+  esac
 }
-healthy() { # url -- poll up to ~60s (covers launchd backoff)
+healthy() { # url -- poll up to ~60s
   local url="$1" i
   for i in $(seq 1 30); do
     curl -fsS --max-time 3 "$url" >/dev/null 2>&1 && return 0
@@ -111,13 +125,13 @@ healthy() { # url -- poll up to ~60s (covers launchd backoff)
 }
 
 log "restarting api..."
-restart_agent net.hylograph.marginalia.api
-healthy "http://localhost:3100/api/projects" || die "api :3100 unhealthy after restart (see ~/Library/Logs/marginalia/api.log)"
+restart_service marginalia-api
+healthy "http://localhost:3100/api/projects" || die "api :3100 unhealthy after restart (see /tmp/bosun-apply-marginalia-api.log)"
 ok "api :3100 healthy"
 
 log "restarting frontend..."
-restart_agent net.hylograph.marginalia.frontend
-healthy "http://localhost:3101/" || die "frontend :3101 unhealthy after restart (see ~/Library/Logs/marginalia/frontend.log)"
+restart_service marginalia-frontend
+healthy "http://localhost:3101/" || die "frontend :3101 unhealthy after restart (see /tmp/bosun-apply-marginalia-frontend.log)"
 ok "frontend :3101 healthy"
 
 # whisper (:3200) is a separate Python service with its own venv -- not part of
