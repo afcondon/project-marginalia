@@ -196,6 +196,17 @@ Body: same shape as POST, partial — only include fields you want to change.
 # leaves parent_id untouched. This is how the frontend and gazetteer
 # drag-to-reparent work is implemented.
 #
+# evolvedInto is nullable-aware in the same way: JSON number sets the
+# successor project id, JSON null clears it, missing key leaves it alone.
+# Setting it is validated BEFORE anything is written, and a rejection is a
+# 400 that writes none of the body's other fields either:
+#   - the successor must exist, and must not be the project itself;
+#   - the project's status must be "evolved" — either already, or set to
+#     "evolved" by the same body ({"status":"evolved","evolvedInto":332});
+#   - anything but an integer or null is rejected.
+# Clearing with null is always allowed. Moving a project out of "evolved"
+# does not clear the link; send "evolvedInto": null yourself.
+#
 # Additional updatable fields beyond the POST shape:
 #   "coverAttachmentId": 43        (int; id of an existing attachment to
 #                                    use as the hero screenshot on the

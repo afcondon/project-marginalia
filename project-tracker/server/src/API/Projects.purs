@@ -21,11 +21,11 @@ module API.Projects
 import Prelude
 
 import Data.Argonaut.Core (Json)
-import Data.Argonaut.Core (toObject, toString, toNumber) as J
+import Data.Argonaut.Core (isNull, toObject, toString, toNumber) as J
 import Data.Argonaut.Parser (jsonParser)
 import Data.Array as Array
 import Data.Either (Either(..))
-import Data.Int (floor) as Int
+import Data.Int (floor, fromNumber) as Int
 import Data.Maybe (Maybe(..), fromMaybe)
 import Database.DuckDB (Database, Rows, queryAll, queryAllParams, exec, execBatch, run, firstRow, isEmpty)
 import Effect (Effect)
@@ -270,6 +270,14 @@ updateProject :: Database -> Int -> String -> Aff Response
 updateProject db projectId bodyStr = case parseBody bodyStr of
   Nothing -> badRequest' jsonHeaders """{"error": "Invalid JSON body"}"""
   Just obj -> do
+    evolvedIntoCheck <- checkEvolvedInto db projectId obj
+    case evolvedIntoCheck of
+      Left message -> badRequest' jsonHeaders (errorJson message)
+      Right _ -> applyProjectUpdate db projectId obj
+
+-- | The UPDATE itself, run once the body has passed validation.
+applyProjectUpdate :: Database -> Int -> FO.Object Json -> Aff Response
+applyProjectUpdate db projectId obj = do
     let newStatus = getFieldMaybe "status" obj
 
     -- If the body carries a status, capture the *current* status BEFORE the
@@ -315,6 +323,54 @@ updateProject db projectId bodyStr = case parseBody bodyStr of
         rows <- queryAllParams db "SELECT * FROM project_with_tags WHERE id = ?"
           [ unsafeToForeign projectId ]
         ok' jsonHeaders (buildProjectListJson rows)
+
+-- | What a PUT body asks of `evolved_into`. The key is nullable-aware in the
+-- | same way as `parentId`: a number sets the successor, JSON null clears it,
+-- | and a missing key leaves the column alone.
+data EvolvedIntoRequest
+  = EvolvedIntoUnchanged
+  | EvolvedIntoCleared
+  | EvolvedIntoSet Int
+  | EvolvedIntoMalformed
+
+evolvedIntoRequest :: FO.Object Json -> EvolvedIntoRequest
+evolvedIntoRequest obj = case FO.lookup "evolvedInto" obj of
+  Nothing -> EvolvedIntoUnchanged
+  Just json -> case J.isNull json of
+    true -> EvolvedIntoCleared
+    false -> case J.toNumber json >>= Int.fromNumber of
+      Just successorId -> EvolvedIntoSet successorId
+      Nothing -> EvolvedIntoMalformed
+
+-- | Validate the `evolvedInto` key of a PUT body before anything is written.
+-- | Setting a successor requires that the successor exists, that it is not the
+-- | project itself, and that the project is (or is being made, by this same
+-- | body) `evolved`. Clearing is always allowed. `Left` carries the reason.
+checkEvolvedInto :: Database -> Int -> FO.Object Json -> Aff (Either String Unit)
+checkEvolvedInto db projectId obj = case evolvedIntoRequest obj of
+  EvolvedIntoUnchanged -> pure (Right unit)
+  EvolvedIntoCleared -> pure (Right unit)
+  EvolvedIntoMalformed -> pure (Left "evolvedInto must be a project id (integer) or null")
+  EvolvedIntoSet successorId
+    | successorId == projectId -> pure (Left "A project cannot evolve into itself")
+    | otherwise -> do
+        ownRows <- queryAllParams db
+          "SELECT status FROM projects WHERE id = ?"
+          [ unsafeToForeign projectId ]
+        successorRows <- queryAllParams db
+          "SELECT id FROM projects WHERE id = ?"
+          [ unsafeToForeign successorId ]
+        pure $ case firstRow ownRows of
+          Nothing -> Left ("Project " <> show projectId <> " does not exist")
+          Just ownRow -> do
+            when (isEmpty successorRows) $
+              Left ("evolvedInto target project " <> show successorId <> " does not exist")
+            let status = fromMaybe (getRowString_ "status" ownRow) (getFieldMaybe "status" obj)
+            when (status /= "evolved") $
+              Left ("evolvedInto requires status 'evolved'; project " <> show projectId <> " is '" <> status <> "'")
+
+errorJson :: String -> String
+errorJson message = "{\"error\": " <> show message <> "}"
 
 -- =============================================================================
 -- POST /api/projects/:id/rename — rename a project, optionally moving its directory
@@ -625,6 +681,8 @@ buildUpdateClauses obj = { clauses, params }
     , fieldClause "tagline" "tagline"
     , fieldClause "visibility" "visibility"
     , nullableIntFieldClause "parentId" "parent_id"
+    -- Validated by checkEvolvedInto before this clause is ever built.
+    , nullableIntFieldClause "evolvedInto" "evolved_into"
     -- blogContent is no longer DB-owned: drafts live on disk as files
     -- under $MARGINALIA_BLOG_DRAFTS and VS Code writes them directly.
     -- See BlogDrafts.purs.
