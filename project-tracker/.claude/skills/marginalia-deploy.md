@@ -20,6 +20,10 @@ git push                       # deploy ships origin/main, NOT your working tree
 make deploy                    # mini: pull → build → restart → health-check
 ```
 
+The same two commands work **on the mini itself** (from either checkout
+there): `deploy.sh` sees that the target is the machine it is running on and
+runs the deploy in place, with no ssh.
+
 To inspect the mini's state without changing anything:
 
 ```bash

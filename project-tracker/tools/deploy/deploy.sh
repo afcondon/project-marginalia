@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Marginalia deploy -- run from the MBP. Ships origin/<branch> to the MacMini.
+# Marginalia deploy -- ships origin/<branch> to the MacMini. Run it from the
+# MBP (it goes over ssh) or from the mini itself (it runs in place, no ssh).
 #
 #   make deploy                         # preferred entry (from project-tracker/)
 #   bash tools/deploy/deploy.sh         # equivalent
@@ -42,18 +43,45 @@ if [ "$CHECK" = "0" ]; then
   log "origin/$BRANCH = $(g rev-parse --short "origin/$BRANCH") -- shipping to $HOST"
 fi
 
-ssh -o ConnectTimeout=10 "$HOST" "test -d '$REMOTE_DIR'" \
-  || die "cannot reach $HOST, or $REMOTE_DIR is missing"
+# On the mini itself there is nothing to ssh to: run the same remote-deploy.sh
+# in place. (ssh from the mini to its own tailnet name fails host-key
+# verification, and would be a pointless round trip if it didn't.) The target
+# is local when its host part is this machine's name -- macOS reports the mini
+# as "Mac" from `hostname`, so LocalHostName is compared too -- and its user
+# part, if any, is the current user.
+target_is_local() {
+  local target_user="" target_host="$HOST" name
+  case "$HOST" in *@*) target_user="${HOST%%@*}"; target_host="${HOST#*@}" ;; esac
+  [ -z "$target_user" ] || [ "$target_user" = "$(id -un)" ] || return 1
+  target_host="$(printf '%s' "${target_host%%.*}" | tr '[:upper:]' '[:lower:]')"
+  for name in "$(hostname -s 2>/dev/null)" "$(scutil --get LocalHostName 2>/dev/null)"; do
+    [ -n "$name" ] || continue
+    [ "$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')" = "$target_host" ] && return 0
+  done
+  return 1
+}
 
-log "shipping current deploy logic to the mini..."
-scp -q "$SCRIPT_DIR/remote-deploy.sh" "$HOST:/tmp/marginalia-remote-deploy.sh" \
-  || die "scp of remote-deploy.sh failed"
+if target_is_local; then
+  [ -d "$REMOTE_DIR" ] || die "$REMOTE_DIR is missing"
+  log "already on ${HOST#*@} -- running the deploy in place, no ssh"
+  echo "------------------------------------------------------------"
+  MARGINALIA_DIR="$REMOTE_DIR" DEPLOY_BRANCH="$BRANCH" DEPLOY_CHECK="$CHECK" \
+    bash "$SCRIPT_DIR/remote-deploy.sh"
+  echo "------------------------------------------------------------"
+else
+  ssh -o ConnectTimeout=10 "$HOST" "test -d '$REMOTE_DIR'" \
+    || die "cannot reach $HOST, or $REMOTE_DIR is missing"
 
-REMOTE_ENV="MARGINALIA_DIR='$REMOTE_DIR' DEPLOY_BRANCH='$BRANCH'"
-[ "$CHECK" = "1" ] && REMOTE_ENV="$REMOTE_ENV DEPLOY_CHECK=1"
+  log "shipping current deploy logic to the mini..."
+  scp -q "$SCRIPT_DIR/remote-deploy.sh" "$HOST:/tmp/marginalia-remote-deploy.sh" \
+    || die "scp of remote-deploy.sh failed"
 
-log "running remote deploy on $HOST..."
-echo "------------------------------------------------------------"
-ssh -o ConnectTimeout=10 "$HOST" "$REMOTE_ENV bash /tmp/marginalia-remote-deploy.sh"
-echo "------------------------------------------------------------"
+  REMOTE_ENV="MARGINALIA_DIR='$REMOTE_DIR' DEPLOY_BRANCH='$BRANCH'"
+  [ "$CHECK" = "1" ] && REMOTE_ENV="$REMOTE_ENV DEPLOY_CHECK=1"
+
+  log "running remote deploy on $HOST..."
+  echo "------------------------------------------------------------"
+  ssh -o ConnectTimeout=10 "$HOST" "$REMOTE_ENV bash /tmp/marginalia-remote-deploy.sh"
+  echo "------------------------------------------------------------"
+fi
 log "done."

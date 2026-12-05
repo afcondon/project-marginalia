@@ -14,7 +14,9 @@ make deploy-check                   # report the mini's state, change nothing
 
 ## What it does
 
-`deploy.sh` (MBP) → scp's `remote-deploy.sh` to the mini → ssh-runs it. The mini:
+`deploy.sh` (MBP) → scp's `remote-deploy.sh` to the mini → ssh-runs it. Run on
+the mini itself, `deploy.sh` notices that the target is this machine and runs
+`remote-deploy.sh` in place, with no ssh. Either way, the mini:
 
 1. `git fetch`; reconcile the checkout to `origin/main`
    (clean fast-forward, or a guarded `reset --hard` — see Safety);
