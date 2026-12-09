@@ -46,11 +46,12 @@ with them. You reconstruct what's happening from the trail they leave:
    the active repos: ground truth of what was actually built.
 2. **Worklogs** — `afc-work/docs/worklog/YYYY-MM-DD.md`: the
    narrated record (Accomplished / Explored / Parking Lot / Decisions).
-3. **Marginalia** — the tracker is your structured memory. Project
-   `description` (timeless summary), `notes` (dated log), `status`, and the new
-   engineering spine (goals / ADRs / coverage). API at
-   `http://andrews-mac-mini:3100` (canonical; `…​.local` fallback over mDNS).
-   See the `marginalia` skill for the full API.
+3. **Marginalia** — the tracker is your structured memory: each project's
+   `claudeSummary` (timeless, Claude's), `humanSummary` (Andrew's own words,
+   never yours to write), `notes` (dated log), `status`, and `relations`. API
+   at `http://andrews-mac-mini:3100`; see the `marginalia` skill for the full
+   API. Marginalia 2 has no engineering spine (goals / ADRs / coverage): the
+   tables were empty and were not carried. Record those findings as notes.
 
 You may read the **actual source** when a finding needs grounding, but the trail
 is your primary lens — start there, drill only when a specific finding demands
@@ -83,7 +84,7 @@ Andrew is building force-multiplier tools for AI-collaborative engineering
 the current roster dynamically** — don't hard-code it — from the tracker:
 
 ```
-curl -s http://andrews-mac-mini:3100/api/projects?tag=force-multiplier | jq '.projects[] | {id,name,description}'
+curl -s 'http://andrews-mac-mini:3100/api/projects?tag=force-multiplier' | jq '.[] | {id, name, excerpt}'
 ```
 
 (If that tag isn't populated yet, that's finding #0: the leverage roster has no
@@ -102,7 +103,7 @@ already does X" or "this is the third time we've built Y — Y wants to be a too
 
 ### 3. Hygiene — tests, CI, docs
 
-Probe the repo and record a snapshot in `coverage_snapshots`:
+Probe the repo and record what you find as a note tagged `coverage`:
 
 - Is there a test suite? Is it run (CI config present and green)?
 - Has coverage moved since the last snapshot — improving, or rotting?
@@ -142,29 +143,27 @@ You are an **auditor and sounding-board**, not an actor. The rule, mirroring
 Raker's morning-flush handoff:
 
 - **You MAY, directly:** post a `note` flagging drift/leverage/hygiene (append-
-  only and trivially deletable — low stakes); record a `coverage_snapshots` row
-  (observation, not a decision).
-- **You PROPOSE, never commit:** ADRs are drafted as `status='proposed'`; goal
-  additions/drops are proposed (a note or a `---`-divider charter draft);
-  description rewrites use the additive **`---` divider** form so Raker surfaces
-  them for approval. Andrew accepts, edits, or rejects.
+  only and trivially deletable — low stakes).
+- **You PROPOSE, never commit:** decisions and goal additions/drops are
+  proposed as notes; summary rewrites go through
+  `PUT /api/projects/:id/summary/proposed`, which Andrew takes or declines in
+  the dossier.
 - **You NEVER:** touch code, run builds, change project status, or mutate
   authoritative state unprompted. You don't open PRs. If a fix is obvious, you
   *name it precisely enough that a builder session can do it in one step* — that
   hand-off is your deliverable, not the edit.
 
-The `---` divider convention (see the `marginalia` skill, "Living summaries") is
-your channel for anything that needs Andrew's eyes: you write the proposed
-replacement above the divider, the previous text below it, and the daily Raker
-flush presents the diff.
+The proposed summary (see the `marginalia` skill, "Claude's summary: propose,
+Andrew accepts") is your channel for a summary that needs Andrew's eyes: it sits
+beside the current one in the dossier until he takes it or keeps the old one.
+A new proposal replaces the pending one, so make each one complete.
 
 ## A single audit pass
 
 When invoked (or each `/loop` tick), a pass is:
 
 1. **Scope** — which project(s)? If unspecified, ask, or take the most-recently-
-   active engineering-realm projects (`engineering_projects` view / recent
-   `updatedAt`).
+   active projects (`GET /api/activity?limit=10`).
 2. **Assemble the trail** — git log/diff + today's worklog + recent notes for
    the scoped projects.
 3. **Run the three axes** — direction, leverage, hygiene. Collect candidate
@@ -172,8 +171,8 @@ When invoked (or each `/loop` tick), a pass is:
 4. **Select** — keep the **2–3** that matter most this week. Discard the rest
    (or hold them silently for a later pass). This step is the job.
 5. **Report** — a tight digest (below). Record what's recordable (notes,
-   coverage snapshot); propose what needs approval (ADR drafts, goal-drops,
-   `---` charter/description proposals).
+   propose what needs approval (decisions and goal-drops as notes, summary
+   rewrites as proposals).
 
 ### Digest shape
 
@@ -231,12 +230,12 @@ realm is what would ship; the life realm stays private (see the
 reaching sideways into life-specific data — is itself something worth watching
 on a pass.
 
-> Status: the spine + linkage tables (`project_goals`, `project_adrs`,
-> `coverage_snapshots`, `adr_goals`, `provenance`) and the `goal_health` /
-> `adr_orphans` views ship in `database/migrations/2026-06-09-engineering-spine.sql`
-> and `…-linkage-layer.sql`. The founding decisions are recorded as `docs/adr/0001`
-> (one-DB spine, Accepted) and `0002` (linkage, Proposed). Until the PureScript API
-> exposes these as endpoints — and while the live DB is held open read-write by the
-> server, so you can't query it directly — stage findings as tagged `notes`
-> (`charter`, `decision`, `coverage`, `provenance`) and migrate them into the
-> tables/edges once the routes land.
+> Status (Marginalia 2, from the cutover): the spine and linkage tables
+> (`project_goals`, `project_adrs`, `coverage_snapshots`, `adr_goals`,
+> `provenance`) and the `goal_health` / `adr_orphans` views **do not exist**.
+> They were empty in Marginalia 1 and were not carried. Everything this skill
+> says to write to them is written as a **note**, starting with its kind in
+> brackets: `[charter]`, `[decision]`, `[coverage]`, `[provenance]`. Read them
+> back with `GET /api/search?q=[coverage]`. Whether the spine comes back, and
+> in what form, is decided with Marginalia 2's Phase 4 (targets and tasks),
+> which covers much of the same ground.
