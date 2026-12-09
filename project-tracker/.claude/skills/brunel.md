@@ -236,6 +236,6 @@ on a pass.
 > They were empty in Marginalia 1 and were not carried. Everything this skill
 > says to write to them is written as a **note**, starting with its kind in
 > brackets: `[charter]`, `[decision]`, `[coverage]`, `[provenance]`. Read them
-> back with `GET /api/search?q=[coverage]`. Whether the spine comes back, and
+> back with `GET /api/search?q=%5Bcoverage%5D` (curl reads a bare `[` as a glob). Whether the spine comes back, and
 > in what form, is decided with Marginalia 2's Phase 4 (targets and tasks),
 > which covers much of the same ground.
